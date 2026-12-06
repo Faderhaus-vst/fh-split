@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- FH-Logo-Muster: dunkle Kachel, Symbol als Strich in der Farbe des Plugins -->
+  <rect x="4" y="4" width="248" height="248" rx="56" fill="#111111"/>
+  <rect x="4.5" y="4.5" width="247" height="247" rx="55.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <g fill="none" stroke="#f59e0b" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Split: ein Signal teilt sich in drei Bänder -->
+    <path d="M60 128 H112"/>
+    <path d="M112 128 C140 128 140 80 168 80 H196"/>
+    <path d="M112 128 H196"/>
+    <path d="M112 128 C140 128 140 176 168 176 H196"/>
+  </g>
+</svg>
