@@ -2,6 +2,8 @@
 
 Splits a signal into 2–4 bands (frequency, mid/side, left/right or transient/sustain), runs a chain of VST3 or VST2 plugins in each band and mixes the bands back together.
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/Z6C22C3YPM)
+
 ![FH Split](docs/screenshot.png)
 
 Part of [Faderhaus](https://github.com/Faderhaus-vst), the free open-source plugin suite for Windows. The easiest way to install it is the Faderhaus app.
