@@ -1,6 +1,7 @@
 #include "RackEditor.h"
 #include "RackControls.h"
 #include "AluTheme.h"
+#include "FhSmooth.h"
 
 /*  FH Split – Oberfläche „Effekt-Rack“
 
@@ -133,31 +134,26 @@ namespace splitrack
                 {
                     Path line, area2;
                     const double sr = sampleRate();
-                    bool started = false;
+                    std::vector<float> ys, scratch;
                     for (float x = 0.0f; x <= plotW + 0.1f; x += 2.0f)
                     {
                         const double hz = hzFor (x);
-                        const float db = proc.engine.analyzer.levelDb (Analyzer::output, hz, hz * 0.08, sr) + 4.5f * (float) std::log2 (hz / 1000.0);
-                        const float y = jmap (jlimit (-78.0f, 0.0f, db), -78.0f, 0.0f, plotH, 12.0f);
-                        if (! started)
-                        {
-                            line.startNewSubPath (x, y);
-                            area2.startNewSubPath (x, plotH);
-                            area2.lineTo (x, y);
-                            started = true;
-                        }
-                        else
-                        {
-                            line.lineTo (x, y);
-                            area2.lineTo (x, y);
-                        }
+                        const float db = proc.engine.analyzer.levelDb (Analyzer::output, hz, hz * 0.1, sr) + 4.5f * (float) std::log2 (hz / 1000.0);
+                        ys.push_back (jmap (jlimit (-78.0f, 0.0f, db), -78.0f, 0.0f, plotH, 12.0f));
                     }
+                    pb::smooth::gaussian (ys, 3.0f, scratch);
+                    std::vector<Point<float>> pts;
+                    for (size_t i = 0; i < ys.size(); ++i)
+                        pts.push_back ({ 2.0f * (float) i, ys[i] });
+                    pb::smooth::addCurve (line, pts);
+                    area2.startNewSubPath (0.0f, plotH);
+                    pb::smooth::addCurve (area2, pts, false);
                     area2.lineTo (plotW, plotH);
                     area2.closeSubPath();
                     g.setGradientFill (ColourGradient (Colours::white.withAlpha (0.22f), 0.0f, 0.0f, Colours::white.withAlpha (0.02f), 0.0f, plotH, false));
                     g.fillPath (area2);
                     g.setColour (Colour (0xfff2f4f6).withAlpha (0.7f));
-                    g.strokePath (line, PathStrokeType (1.5f, PathStrokeType::curved));
+                    g.strokePath (line, PathStrokeType (1.5f, PathStrokeType::curved, PathStrokeType::rounded));
                 }
 
                 // Trennlinien + Pillen
@@ -204,22 +200,22 @@ namespace splitrack
                     g.setColour (Colours::white.withAlpha (0.06f));
                     g.fillRect (lane.withTop (lane.getBottom() - 1.0f));
 
-                    Path env;
+                    Path env, half;   // obere Hälfte als weiche Kurve, unten gespiegelt
                     const auto& h = history[(size_t) b];
                     const int count = (int) h.size();
                     const float mid = lane.getY() + 40.0f;
+                    std::vector<Point<float>> pts;
                     for (int i = 0; i < count; ++i)
-                    {
-                        const float x = (float) i * 4.0f;
-                        const float a = 1.0f + 31.0f * level01 (h[(size_t) i]);
-                        if (i == 0) env.startNewSubPath (x, mid - a);
-                        else        env.lineTo (x, mid - a);
-                    }
-                    for (int i = count - 1; i >= 0; --i)
-                        env.lineTo ((float) i * 4.0f, mid + 1.0f + 31.0f * level01 (h[(size_t) i]));
-                    env.closeSubPath();
+                        pts.push_back ({ (float) i * 4.0f, mid - 1.0f - 31.0f * level01 (h[(size_t) i]) });
+                    pb::smooth::addCurve (half, pts);
+                    env = half;
+                    env.addPath (half, AffineTransform::verticalFlip (2.0f * mid));
+                    half.lineTo (pts.back().x, mid);
+                    half.lineTo (0.0f, mid);
+                    half.closeSubPath();
+                    half.addPath (Path (half), AffineTransform::verticalFlip (2.0f * mid));
                     g.setColour (c.withAlpha (0.35f));
-                    g.fillPath (env);
+                    g.fillPath (half);
                     g.setColour (c);
                     g.strokePath (env, PathStrokeType (1.0f));
 
@@ -357,6 +353,11 @@ namespace splitrack
         std::array<std::array<float, 138>, split::maxBands> history;
         int dragging = -1, hover = -1;
         float grabDx = 0.0f;
+        pb::smooth::FrameClock clock { *this, [this] (double dt)
+        {
+            proc.engine.analyzer.update (dt);
+            repaint();
+        } };   // zuletzt: wird zuerst gelöscht
     };
 
     //==============================================================================
@@ -1701,7 +1702,6 @@ namespace splitrack
 
         void timerCallback() override
         {
-            proc.engine.analyzer.update();
             const auto s = proc.currentSettings();
             const int n = split::activeBands (s.split.mode, s.split.numBands);
             bool anySolo = false;
@@ -1716,8 +1716,7 @@ namespace splitrack
                 const auto& bs = s.bands[(size_t) b];
                 modules[b]->setLevels (pre[(size_t) b], post, bs.mute || (anySolo && ! bs.solo));
             }
-            spectrum.pushLevels (pre);
-            spectrum.repaint();
+            spectrum.pushLevels (pre);   // gezeichnet wird im Bildtakt
 
             const int lat = proc.getLatencySamples();
             const double sr = proc.getProcessingSampleRate();

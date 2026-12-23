@@ -2,6 +2,7 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_dsp/juce_dsp.h>
+#include "FhSmooth.h"
 #include <array>
 #include <vector>
 
@@ -20,6 +21,8 @@ public:
         {
             ring[(size_t) s].assign ((size_t) fftSize, 0.0f);
             smoothed[(size_t) s].assign ((size_t) numBins, -150.0f);
+            target[(size_t) s].assign ((size_t) numBins, -150.0f);
+            sums[(size_t) s].assign ((size_t) numBins + 1, 0.0);
         }
         window.resize ((size_t) fftSize);
         double sum = 0.0;
@@ -63,9 +66,10 @@ public:
     }
 
     //--- GUI-Thread -----------------------------------------------------------------------
-    /** Neue Samples abholen und Spektren aktualisieren (ca. 30x pro Sekunde aufrufen). */
-    void update()
+    /** Neue Samples abholen und Spektren aktualisieren (je Bild aufrufen, dt = Sekunden seit dem letzten Aufruf). */
+    void update (double dt = 1.0 / 30.0)
     {
+        const float up = pb::smooth::approach (dt, 35.0f), down = pb::smooth::approach (dt, 170.0f);
         for (int s = 0; s < 2; ++s)
         {
             auto& f = fifo[(size_t) s];
@@ -79,55 +83,86 @@ public:
             f.finishedRead (size1 + size2);
 
             auto& sm = smoothed[(size_t) s];
-            if (size1 + size2 == 0)
+            auto& goal = target[(size_t) s];
+            if (size1 + size2 > 0)
+            {
+                idle[(size_t) s] = 0.0;
+                for (int i = 0; i < fftSize; ++i)
+                    fftData[(size_t) i] = r[(size_t) ((ringPos[(size_t) s] + i) % fftSize)] * window[(size_t) i];
+                std::fill (fftData.begin() + fftSize, fftData.end(), 0.0f);
+                fft.performFrequencyOnlyForwardTransform (fftData.data(), true);
+                for (int k = 0; k < numBins; ++k)
+                    goal[(size_t) k] = juce::Decibels::gainToDecibels (fftData[(size_t) k] * normalise, -150.0f);
+            }
+            else if ((idle[(size_t) s] += dt) > 0.2)   // kürzere Lücken sind nur große Host-Puffer
             {
                 for (auto& v : sm)
-                    v = juce::jmax (-150.0f, v - 4.0f);   // nichts kommt: langsam ausblenden
+                    v = juce::jmax (-150.0f, v - 120.0f * (float) dt);   // nichts kommt: langsam ausblenden
+                updateSums (s);
                 continue;
             }
 
-            for (int i = 0; i < fftSize; ++i)
-                fftData[(size_t) i] = r[(size_t) ((ringPos[(size_t) s] + i) % fftSize)] * window[(size_t) i];
-            std::fill (fftData.begin() + fftSize, fftData.end(), 0.0f);
-            fft.performFrequencyOnlyForwardTransform (fftData.data(), true);
-
             for (int k = 0; k < numBins; ++k)
             {
-                const float db = juce::Decibels::gainToDecibels (fftData[(size_t) k] * normalise, -150.0f);
                 auto& v = sm[(size_t) k];
-                v = db > v ? v + (db - v) * 0.7f : v + (db - v) * 0.18f;   // schnell hoch, langsam runter
+                v += (goal[(size_t) k] - v) * (goal[(size_t) k] > v ? up : down);   // schnell hoch, langsam runter
             }
+            updateSums (s);
         }
     }
 
-    /** Pegel in dBFS um 'hz' (Breite 'widthHz': darüber gemittelt, darunter interpoliert). */
+    /** Kommt gerade etwas an (Ausgang über -110 dBFS)? */
+    bool hasSignal() const
+    {
+        for (auto v : smoothed[(size_t) output])
+            if (v > -110.0f)
+                return true;
+        return false;
+    }
+
+    /** Pegel in dBFS um 'hz' (Breite 'widthHz'): Mittel der Leistung über die Breite mit anteiligen Rand-Bins; wo die
+        Breite kleiner als die Bins ist (Tiefen), eine weiche Kurve durch die Bins. Der Übergang ist fließend. */
     float levelDb (Stream s, double hz, double widthHz, double sampleRate) const
     {
         const auto& sm = smoothed[(size_t) s];
         const double binHz = sampleRate / fftSize;
         const double centre = hz / binHz, half = 0.5 * widthHz / binHz;
 
-        if (half < 1.0)
-        {
-            const int k = juce::jlimit (0, numBins - 2, (int) centre);
-            const float t = (float) juce::jlimit (0.0, 1.0, centre - k);
-            return sm[(size_t) k] + t * (sm[(size_t) k + 1] - sm[(size_t) k]);
-        }
+        const float mix = (float) juce::jlimit (0.0, 1.0, half - 0.75);
+        const float curve = mix < 1.0f ? pb::smooth::cubicAt (sm.data(), numBins, (float) centre) : 0.0f;
+        if (mix <= 0.0f)
+            return curve;
 
-        const int k0 = juce::jlimit (0, numBins - 1, (int) std::floor (centre - half));
-        const int k1 = juce::jlimit (0, numBins - 1, (int) std::ceil (centre + half));
-        double power = 0.0;   // Mittel der Leistung über die Breite (ruhiger als das Maximum)
-        for (int k = k0; k <= k1; ++k)
-            power += std::pow (10.0, sm[(size_t) k] / 10.0);
-        return (float) (10.0 * std::log10 (juce::jmax (1.0e-15, power / (k1 - k0 + 1))));
+        const double a = sumAt (s, centre - half), b = sumAt (s, centre + half);
+        const float mean = (float) (10.0 * std::log10 (juce::jmax (1.0e-15, (b - a) / (2.0 * half))));
+        return curve + mix * (mean - curve);
     }
 
 private:
+    /** Präfixsummen der Leistung, damit das Mittel über jede Breite ein Handgriff ist. */
+    void updateSums (int s)
+    {
+        auto& p = sums[(size_t) s];
+        for (int k = 0; k < numBins; ++k)
+            p[(size_t) k + 1] = p[(size_t) k] + std::pow (10.0, 0.1 * (double) smoothed[(size_t) s][(size_t) k]);
+    }
+
+    /** Leistung bis zur gebrochenen Bin-Position (Bin k reicht von k - 0,5 bis k + 0,5). */
+    double sumAt (int s, double bin) const
+    {
+        const auto& p = sums[(size_t) s];
+        const double x = juce::jlimit (0.0, (double) numBins, bin + 0.5);
+        const int k = juce::jmin (numBins - 1, (int) x);
+        return p[(size_t) k] + (x - k) * (p[(size_t) k + 1] - p[(size_t) k]);
+    }
+
     std::array<juce::AbstractFifo, 2> fifo { juce::AbstractFifo (1 << 15), juce::AbstractFifo (1 << 15) };
     std::array<std::array<float, 1 << 15>, 2> queue {};
 
     juce::dsp::FFT fft { fftOrder };
-    std::array<std::vector<float>, 2> ring, smoothed;
+    std::array<std::vector<float>, 2> ring, smoothed, target;
+    std::array<std::vector<double>, 2> sums;
+    std::array<double, 2> idle { 1.0, 1.0 };
     std::array<int, 2> ringPos { 0, 0 };
     std::vector<float> window, fftData;
     float normalise = 1.0f;
