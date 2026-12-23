@@ -446,7 +446,8 @@ namespace rack
     public:
         struct Style { bool bipolar = false; };
 
-        HFader (RangedAudioParameter& p, Colour fillColour, Style s = {}) : FaderBase (p), fill (fillColour), style (s)
+        HFader (RangedAudioParameter& p, Colour fillColour) : HFader (p, fillColour, Style()) {}
+        HFader (RangedAudioParameter& p, Colour fillColour, Style s) : FaderBase (p), fill (fillColour), style (s)
         {
             centreDetent = s.bipolar;
         }
